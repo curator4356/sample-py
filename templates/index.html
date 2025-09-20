@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Transloader</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.js"></script>
+  </head>
+  <body class="bg-gray-100 min-h-screen">
+    <div class="container mx-auto px-4 py-8">
+      <h1 class="text-4xl font-bold text-center mb-8 text-gray-800">
+        Transloader
+      </h1>
+
+      <!-- Download Form -->
+      <div class="bg-white rounded-lg shadow-md p-6 mb-8">
+        <h2 class="text-2xl font-semibold mb-4">Download File</h2>
+        <form id="downloadForm" class="space-y-4">
+          <div>
+            <label class="block text-sm font-medium text-gray-700 mb-2"
+              >File URL</label
+            >
+            <input
+              type="url"
+              id="urlInput"
+              required
+              class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              placeholder="https://example.com/file.zip?param=value"
+            />
+          </div>
+          <div>
+            <label class="block text-sm font-medium text-gray-700 mb-2"
+              >Filename (optional)</label
+            >
+            <input
+              type="text"
+              id="filenameInput"
+              class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              placeholder="Leave empty to use original filename"
+            />
+            <p class="text-xs text-gray-500 mt-1">
+              Special characters will be automatically sanitized
+            </p>
+          </div>
+          <button
+            type="submit"
+            id="downloadBtn"
+            class="w-full bg-blue-500 text-white py-2 px-4 rounded-md hover:bg-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            Download
+          </button>
+        </form>
+      </div>
+
+      <!-- Active Downloads -->
+      <div id="activeDownloads" class="mb-8"></div>
+
+      <!-- File List -->
+      <div class="bg-white rounded-lg shadow-md p-6">
+        <div class="flex justify-between items-center mb-4">
+          <h2 class="text-2xl font-semibold">Downloaded Files</h2>
+          <button
+            onclick="refreshFileList()"
+            class="bg-green-500 text-white px-4 py-2 rounded-md hover:bg-green-600"
+          >
+            Refresh
+          </button>
+        </div>
+        <div id="fileList" class="space-y-2"></div>
+      </div>
+    </div>
+
+    <script>
+      const socket = io();
+      let activeDownloads = new Map();
+
+      // Form submission
+      document
+        .getElementById("downloadForm")
+        .addEventListener("submit", function (e) {
+          e.preventDefault();
+          const url = document.getElementById("urlInput").value.trim();
+          const filename = document
+            .getElementById("filenameInput")
+            .value.trim();
+
+          if (!url) return;
+
+          socket.emit("download_url", { url, filename });
+
+          // Clear form
+          document.getElementById("urlInput").value = "";
+          document.getElementById("filenameInput").value = "";
+        });
+
+      // Socket event handlers
+      socket.on("download_started", function (data) {
+        showNotification(`Download started: ${data.filename}`, "success");
+        addActiveDownload(data.filename);
+      });
+
+      socket.on("download_progress", function (data) {
+        updateDownloadProgress(data);
+      });
+
+      socket.on("download_complete", function (data) {
+        showNotification(`Download completed: ${data.filename}`, "success");
+        removeActiveDownload(data.filename);
+        refreshFileList();
+      });
+
+      socket.on("download_cancelled", function (data) {
+        showNotification(`Download cancelled: ${data.filename}`, "warning");
+        removeActiveDownload(data.filename);
+      });
+
+      socket.on("download_error", function (data) {
+        showNotification(`Error: ${data.error}`, "error");
+        if (data.filename) {
+          removeActiveDownload(data.filename);
+        }
+      });
+
+      function addActiveDownload(filename) {
+        const container = document.getElementById("activeDownloads");
+        const downloadDiv = document.createElement("div");
+        downloadDiv.id = `download-${filename}`;
+        downloadDiv.className = "bg-white rounded-lg shadow-md p-4 mb-4";
+        downloadDiv.innerHTML = `
+                <div class="flex justify-between items-center mb-2">
+                    <span class="font-medium truncate flex-1 mr-4">${filename}</span>
+                    <div class="flex items-center space-x-2">
+                        <span class="text-sm text-gray-500 min-w-0">0%</span>
+                        <button onclick="cancelDownload('${filename}')" 
+                            class="bg-red-500 text-white px-3 py-1 rounded text-sm hover:bg-red-600 transition-colors">
+                            Cancel
+                        </button>
+                    </div>
+                </div>
+                <div class="w-full bg-gray-200 rounded-full h-2 mb-2">
+                    <div class="bg-blue-500 h-2 rounded-full transition-all duration-300" style="width: 0%"></div>
+                </div>
+                <div class="text-xs text-gray-500">0 / 0 bytes</div>
+            `;
+        container.appendChild(downloadDiv);
+
+        // Show active downloads section
+        if (container.children.length === 1) {
+          container.innerHTML =
+            '<h2 class="text-2xl font-semibold mb-4">Active Downloads</h2>' +
+            container.innerHTML;
+        }
+      }
+
+      function updateDownloadProgress(data) {
+        const downloadDiv = document.getElementById(
+          `download-${data.filename}`
+        );
+        if (!downloadDiv) return;
+
+        const progress = Math.round(data.progress);
+        const progressBar = downloadDiv.querySelector(".bg-blue-500");
+        const progressText = downloadDiv.querySelector(
+          ".text-sm.text-gray-500"
+        );
+        const sizeText = downloadDiv.querySelector(".text-xs.text-gray-500");
+
+        progressBar.style.width = `${progress}%`;
+        progressText.textContent = `${progress}%`;
+        sizeText.textContent = `${formatBytes(data.downloaded)} / ${formatBytes(
+          data.total
+        )}`;
+      }
+
+      function removeActiveDownload(filename) {
+        const downloadDiv = document.getElementById(`download-${filename}`);
+        if (downloadDiv) {
+          downloadDiv.remove();
+        }
+
+        // Hide active downloads section if empty
+        const container = document.getElementById("activeDownloads");
+        if (container.children.length <= 1) {
+          container.innerHTML = "";
+        }
+      }
+
+      function cancelDownload(filename) {
+        if (confirm(`Cancel download of ${filename}?`)) {
+          socket.emit("cancel_download", { filename: filename });
+        }
+      }
+
+      async function refreshFileList() {
+        try {
+          const response = await fetch("/files");
+          const files = await response.json();
+          displayFiles(files);
+        } catch (error) {
+          showNotification("Error loading file list", "error");
+        }
+      }
+
+      function displayFiles(files) {
+        const fileList = document.getElementById("fileList");
+
+        if (files.length === 0) {
+          fileList.innerHTML =
+            '<p class="text-gray-500 text-center py-4">No files downloaded yet</p>';
+          return;
+        }
+
+        fileList.innerHTML = files
+          .map(
+            (file) => `
+                <div class="flex items-center justify-between p-3 border rounded-lg hover:bg-gray-50">
+                    <div class="flex-1 min-w-0">
+                        <div class="font-medium truncate">${file.name}</div>
+                        <div class="text-sm text-gray-500">
+                            ${formatBytes(file.size)} • ${new Date(
+              file.modified * 1000
+            ).toLocaleDateString()}
+                        </div>
+                    </div>
+                    <div class="flex space-x-2 ml-4">
+                        <a href="/stream/${encodeURIComponent(
+                          file.name
+                        )}" target="_blank"
+                            class="bg-blue-500 text-white px-3 py-1 rounded text-sm hover:bg-blue-600 transition-colors">
+                            View
+                        </a>
+                        <a href="/download/${encodeURIComponent(file.name)}"
+                            class="bg-green-500 text-white px-3 py-1 rounded text-sm hover:bg-green-600 transition-colors">
+                            Download
+                        </a>
+                        <button onclick="deleteFile('${file.name}')"
+                            class="bg-red-500 text-white px-3 py-1 rounded text-sm hover:bg-red-600 transition-colors">
+                            Delete
+                        </button>
+                    </div>
+                </div>
+            `
+          )
+          .join("");
+      }
+
+      async function deleteFile(filename) {
+        if (!confirm(`Delete ${filename}?`)) return;
+
+        try {
+          const response = await fetch(
+            `/delete/${encodeURIComponent(filename)}`,
+            {
+              method: "DELETE",
+            }
+          );
+
+          if (response.ok) {
+            showNotification(`Deleted: ${filename}`, "success");
+            refreshFileList();
+          } else {
+            showNotification("Error deleting file", "error");
+          }
+        } catch (error) {
+          showNotification("Error deleting file", "error");
+        }
+      }
+
+      function formatBytes(bytes) {
+        if (bytes === 0) return "0 B";
+        const k = 1024;
+        const sizes = ["B", "KB", "MB", "GB"];
+        const i = Math.floor(Math.log(bytes) / Math.log(k));
+        return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
+      }
+
+      function showNotification(message, type) {
+        const colors = {
+          success: "bg-green-500",
+          error: "bg-red-500",
+          warning: "bg-yellow-500",
+        };
+
+        const notification = document.createElement("div");
+        notification.className = `fixed top-4 right-4 p-4 rounded-lg text-white z-50 ${
+          colors[type] || colors.success
+        }`;
+        notification.textContent = message;
+
+        document.body.appendChild(notification);
+
+        setTimeout(() => {
+          notification.remove();
+        }, 3000);
+      }
+
+      // Load file list on page load
+      window.addEventListener("load", refreshFileList);
+    </script>
+  </body>
+</html>
